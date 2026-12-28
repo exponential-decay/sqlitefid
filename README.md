@@ -4,6 +4,8 @@
 
 SQLite Abstraction of Format Identification Tools (DROID, Siegfried)
 
+[Explore a database and chart file formats with Datasette](datasette.md)
+
 ## History
 
 * Separated code from https://github.com/exponential-decay/droid-siegfried-sqlite-analysis-engine.
