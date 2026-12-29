@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 
 import collections
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -20,6 +22,111 @@ def database():
     basedb.tooltype = "droid"
     connection = FIDDatabase(basedb, basedb.dbsetup())
     yield connection
+
+
+def test_unused_database(tmp_path, monkeypatch):
+    """Preparing metadata and closing without a loader must not create a file."""
+    monkeypatch.chdir(tmp_path)
+    basedb = GenerateBaselineDB("export.csv")
+    basedb.tooltype = "droid"
+    assert basedb.conn is None
+    assert basedb.cursor is None
+    basedb.closedb()
+    assert not (tmp_path / "export.db").exists()
+
+
+@pytest.fixture
+def previous_report(tmp_path, monkeypatch):
+    """Set up a report that must survive until setup succeeds."""
+    monkeypatch.chdir(tmp_path)
+    with closing(sqlite3.connect("export.db")) as conn:
+        conn.execute("CREATE TABLE FILEDATA (NAME)")
+        conn.execute("INSERT INTO FILEDATA VALUES ('previous.txt')")
+        conn.commit()
+    return tmp_path / "export.db"
+
+
+def test_existing_database(previous_report, monkeypatch):
+    """Only setup replaces the earlier report, even after a directory change."""
+    basedb = GenerateBaselineDB("export.csv")
+    with closing(sqlite3.connect(previous_report)) as conn:
+        assert conn.execute("SELECT NAME FROM FILEDATA").fetchone() == ("previous.txt",)
+
+    other = previous_report.parent / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    cursor = basedb.getcursor()
+    assert cursor.execute("SELECT NAME FROM FILEDATA").fetchall() == []
+    basedb.closedb()
+    assert not (other / "export.db").exists()
+    with closing(sqlite3.connect(previous_report)) as conn:
+        assert conn.execute("SELECT NAME FROM FILEDATA").fetchall() == []
+
+
+def test_reuse_database():
+    """Repeated setup must keep the same in-memory report and its rows."""
+    basedb = GenerateBaselineDB("export.csv", in_memory=True)
+    assert basedb.conn is None
+    cursor = basedb.getcursor()
+    cursor.execute("INSERT INTO FILEDATA (NAME) VALUES ('current.txt')")
+    assert basedb.dbsetup() is cursor
+    assert basedb.getcursor() is cursor
+    assert basedb.get_database() is cursor.connection
+    assert cursor.execute("SELECT NAME FROM FILEDATA").fetchall() == [("current.txt",)]
+    basedb.closedb()
+
+
+def test_closed_database(tmp_path, monkeypatch):
+    """A closed baseline must never reopen and clear its saved report."""
+    monkeypatch.chdir(tmp_path)
+    basedb = GenerateBaselineDB("export.csv")
+    timestamp = "2022-04-10T12:00:00"
+    basedb.timestamp = timestamp
+    conn = basedb.get_database()
+    assert conn is basedb.conn
+    assert basedb.getcursor() is basedb.cursor
+    conn.execute("INSERT INTO FILEDATA (NAME) VALUES ('saved.txt')")
+    basedb.closedb()
+    basedb.closedb()
+
+    with pytest.raises(sqlite3.ProgrammingError):
+        basedb.getcursor()
+    with pytest.raises(sqlite3.ProgrammingError):
+        basedb.get_database()
+    with closing(sqlite3.connect("export.db")) as saved:
+        assert saved.execute("SELECT NAME FROM FILEDATA").fetchall() == [("saved.txt",)]
+        assert saved.execute("SELECT TIMESTAMP FROM DBMD").fetchone() == (timestamp,)
+
+
+def test_setup_failure(previous_report):
+    """An index conflict must roll back table replacement and allow a retry."""
+    with closing(sqlite3.connect(previous_report)) as conn:
+        conn.execute("CREATE TABLE OTHER (VALUE)")
+        conn.execute("CREATE INDEX HASH ON OTHER (VALUE)")
+        conn.commit()
+
+    basedb = GenerateBaselineDB("export.csv")
+    with pytest.raises(sqlite3.OperationalError, match="HASH"):
+        basedb.dbsetup()
+    assert basedb.conn is None
+    assert basedb.cursor is None
+    with closing(sqlite3.connect(previous_report)) as conn:
+        assert conn.execute("SELECT NAME FROM FILEDATA").fetchone() == ("previous.txt",)
+        conn.execute("DROP INDEX HASH")
+        conn.commit()
+
+    cursor = basedb.dbsetup()
+    assert cursor.execute("SELECT NAME FROM FILEDATA").fetchall() == []
+    basedb.closedb()
+
+
+def test_direct_metadata_creation():
+    """An explicit metadata write can still be the first database operation."""
+    basedb = GenerateBaselineDB("export.csv", in_memory=True)
+    basedb.tooltype = "droid"
+    basedb.createDBMD()
+    with closing(basedb.conn) as conn:
+        assert conn.execute("SELECT TOOL_TYPE FROM DBMD").fetchone() == ("droid",)
 
 
 def test_base_db(database):

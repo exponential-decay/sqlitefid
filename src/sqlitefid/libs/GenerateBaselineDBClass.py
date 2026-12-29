@@ -5,12 +5,19 @@ sqlite DB we will analyze all identification results with.
 """
 
 import logging
+import os
 import sqlite3
 import time
 
 
-class GenerateBaselineDB:
-    """GenerateBaselineDB."""
+# Keep the existing public cursor API alongside the connection accessor.
+class GenerateBaselineDB:  # pylint: disable=too-many-public-methods
+    """Prepare report metadata without opening or resetting the database.
+
+    Call get_database() for a connection or getcursor() / dbsetup() for
+    a cursor. The first database operation replaces the report tables.
+    Until then, conn and cursor are None. Use a new instance for each report.
+    """
 
     IDTABLE = "IDDATA"
     METADATATABLE = "DBMD"
@@ -65,45 +72,60 @@ class GenerateBaselineDB:
     NS_TABLE = [NSID, "NS_NAME", "NS_DETAILS"]
 
     def __init__(self, export, debug=False, in_memory=False):
-        self.timestamp = None
+        self.timestamp = self.gettimestamp()
+        self.conn = None
         self.cursor = None
         self.hashtype = None
         self.tooltype = None
         self.log = debug
-        if in_memory:
-            self.dbname = ":memory:"
-            self.dbsetup()
-        else:
-            # For compatibility non-memory databases require this.
-            self.dbname = self.getDBFilename(export)
-            self.dbsetup()
+        self.dbname = ":memory:" if in_memory else self.getDBFilename(export)
+        # Resolve relative paths now, even if setup runs in another directory.
+        self._path = self.dbname if in_memory else os.path.abspath(self.dbname)
+        self._closed = False
 
     def dbsetup(self):
-        self.timestamp = self.gettimestamp()
-        self.conn = sqlite3.connect(self.dbname)
-        self.cursor = self.conn.cursor()
-        self.droptables(self.cursor)
-        # create a table to hold information about the file only
-        self.createfiledatatable()
-        self.createidtable()
-        self.createjunctiontable(self.ID_JUNCTION, self.FILEID, self.IDID)
-        self.createNStable()
-        self.create_indices()
+        """Initialize the report once and return its cursor."""
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
+        if self.cursor is not None:
+            return self.cursor
+
+        self.conn = sqlite3.connect(self._path)
+        try:
+            self.cursor = self.conn.cursor()
+            with self.conn:
+                # sqlite3 does not implicitly start a transaction for DDL.
+                self.cursor.execute("BEGIN")
+                self.droptables(self.cursor)
+                self.createfiledatatable()
+                self.createidtable()
+                self.createjunctiontable(self.ID_JUNCTION, self.FILEID, self.IDID)
+                self.createNStable()
+                self.create_indices()
+        except BaseException:
+            self.conn.close()
+            self.conn = self.cursor = None
+            raise
         return self.cursor
+
+    def get_database(self):
+        """Initialize the report and return the connection managed by closedb()."""
+        return self.dbsetup().connection
 
     def getcursor(self):
-        return self.cursor
+        return self.dbsetup()
 
     def closedb(self):
-        # write MD
-        self.createDBMD()
-
-        # Save (commit) the changes
-        self.conn.commit()
-
-        # We can also close the connection if we are done with it.
-        # TO be sure any changes have been committed or they will be lost.
-        self.conn.close()
+        """Finish this report without opening an unused database."""
+        try:
+            if self.conn is not None:
+                self.createDBMD()
+                self.conn.commit()
+        finally:
+            self._closed = True
+            if self.conn is not None:
+                self.conn.close()
+                self.conn = self.cursor = None
 
     @staticmethod
     def getDBFilename(export):
@@ -229,4 +251,6 @@ class GenerateBaselineDB:
     def execute_create(self, query):
         if self.log is not False:
             logging.info(query)
+        if self.cursor is None:
+            self.dbsetup()
         return self.cursor.execute(query)
