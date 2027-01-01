@@ -127,7 +127,10 @@ class SFLoader:
         """
         sf = SFYAMLHandler()
         sf.read_sf_yaml(sf_export)
+        self.load_sf_data(sf, cursor)
 
+    def load_sf_data(self, sf, cursor):
+        """Load a parsed Siegfried report into the database."""
         headers = sf.get_headers()
         self.basedb.tooltype = "siegfried: {}".format(headers["siegfried"])
 
