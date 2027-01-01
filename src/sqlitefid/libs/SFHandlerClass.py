@@ -54,7 +54,16 @@ class SFYAMLHandler:
         "crc",
     ]
 
-    id_data_headers = ["ns", "id", "format", "version", "mime", "basis", "warning"]
+    id_data_headers = [
+        "ns",
+        "id",
+        "format",
+        "version",
+        "mime",
+        "class",
+        "basis",
+        "warning",
+    ]
 
     containers = {
         "zip": "x-fmt/263",
@@ -88,8 +97,9 @@ class SFYAMLHandler:
     FIELD_TYPE = "type"
     FIELD_EXT = "ext"
 
-    def __init__(self):
+    def __init__(self, strict=False):
         """Constructor for SF Handler Class."""
+        self.strict = strict
         self.pydate = PyDateHandler()
         self.sectioncount = 0
         self.identifiercount = 0
@@ -203,6 +213,7 @@ class SFYAMLHandler:
 
         filedict = {}
         idlist = []
+        id_record = None
 
         for section in sf_record:
             section = self._handle_entry(section)
@@ -216,30 +227,18 @@ class SFYAMLHandler:
                 filedict[key] = value
                 if key in self.hashes and self.hashtype is None:
                     self.hashtype = key
-            else:
+            elif key in self.id_data_headers:
+                if id_record is None:
+                    id_record = IDResult()
                 if key == KEY_ID:
                     self.add_file_type_to_file_dict(value, filedict)
-                try:
-                    try:
-                        id_record.add_field(key, value)  # NOQA
-                    except (UnboundLocalError, AttributeError):
-                        # Object doesn't exist this iteration or has been
-                        # reset to None so needs to be reinitialized.
-                        id_record = IDResult()
-                        id_record.add_field(key, value)
-                except IDError as err:
-                    # Field doesn't exist in the class and that might be just
-                    # fine.
-                    if key not in FIELDS_TO_IGNORE:
-                        raise err
+                id_record.add_field(key, value)
                 if key == KEY_WARNING:
-                    # Results all added to an entry... warning should be the
-                    # last field. If there is any problem with that, then an
-                    # ordered dictionary might be needed, or an alternative
-                    # tabulation method.
-                    id_record.add_field(key, value)
+                    # The warning field terminates an identification.
                     idlist.append(id_record)
                     id_record = None
+            elif self.strict and key not in FIELDS_TO_IGNORE:
+                raise IDError(f"Unknown Siegfried field '{key}'")
 
         self._add_file_uri(filedict)
 

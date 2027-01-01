@@ -22,6 +22,7 @@ try:
     from libs.FidoLoaderClass import FidoLoader
     from libs.GenerateBaselineDBClass import GenerateBaselineDB
     from libs.IdentifyExportClass import IdentifyExport
+    from libs.SFHandlerClass import IDError, SFYAMLHandler
     from libs.SFLoaderClass import SFLoader
     from libs.Version import SqliteFIDVersion
 except ModuleNotFoundError:
@@ -30,6 +31,7 @@ except ModuleNotFoundError:
         from src.sqlitefid.libs.FidoLoaderClass import FidoLoader
         from src.sqlitefid.libs.GenerateBaselineDBClass import GenerateBaselineDB
         from src.sqlitefid.libs.IdentifyExportClass import IdentifyExport
+        from src.sqlitefid.libs.SFHandlerClass import IDError, SFYAMLHandler
         from src.sqlitefid.libs.SFLoaderClass import SFLoader
         from src.sqlitefid.libs.Version import SqliteFIDVersion
     except ModuleNotFoundError:
@@ -37,6 +39,7 @@ except ModuleNotFoundError:
         from sqlitefid.libs.FidoLoaderClass import FidoLoader
         from sqlitefid.libs.GenerateBaselineDBClass import GenerateBaselineDB
         from sqlitefid.libs.IdentifyExportClass import IdentifyExport
+        from sqlitefid.libs.SFHandlerClass import IDError, SFYAMLHandler
         from sqlitefid.libs.SFLoaderClass import SFLoader
         from sqlitefid.libs.Version import SqliteFIDVersion
 
@@ -48,11 +51,12 @@ logging.basicConfig(format=LOGFORMAT, datefmt=DATEFORMAT, level="INFO")
 args = None
 
 
-def identify_and_process_input(report_path, in_memory=False):
+def identify_and_process_input(report_path, in_memory=False, strict=False):
     """Identify an input from a given path and process the results if
     there is support.
 
     :param report_path: path to a format identification report (String)
+    :param strict: reject unknown Siegfried fields (bool)
     :return: path to the processed sqlite3 database (String)
     """
     export = report_path
@@ -63,7 +67,7 @@ def identify_and_process_input(report_path, in_memory=False):
     if type_ == id_.DROIDTYPEBOM:
         return handleDROIDCSV(export, BOM=True, in_memory=in_memory)
     if type_ == id_.SFTYPE:
-        return handleSFYAML(export, in_memory=in_memory)
+        return handleSFYAML(export, in_memory=in_memory, strict=strict)
     if type_ == id_.FIDOTYPE:
         return handleFIDOCSV(export)
     if type_ == id_.SFCSVTYPE:
@@ -88,15 +92,18 @@ def handleDROIDCSV(droidcsv, BOM=False, in_memory=False):
     return basedb.conn
 
 
-def handleSFYAML(sfexport, in_memory=False):
+def handleSFYAML(sfexport, in_memory=False, strict=False):
     debug = False
     try:
         debug = args.debug
     except AttributeError:
         pass
+    # Check the report before database setup replaces existing tables.
+    sf = SFYAMLHandler(strict=strict)
+    sf.read_sf_yaml(sfexport)
     basedb = GenerateBaselineDB(sfexport, debug, in_memory=in_memory)
     loader = SFLoader(basedb)
-    loader.create_sf_database(sfexport, basedb.getcursor())
+    loader.load_sf_data(sf, basedb.getcursor())
     basedb.createDBMD()
     basedb.conn.commit()
     return basedb.conn
@@ -127,6 +134,9 @@ def main():
         "--debug", help="Optional: Log SQL queries", action="store_true"
     )
     parser.add_argument(
+        "--strict", help="Reject unknown Siegfried record fields", action="store_true"
+    )
+    parser.add_argument(
         "--version", help="Optional: Output version number.", action="store_true"
     )
 
@@ -151,7 +161,10 @@ def main():
         logging.error("Not a file: %s", args.export)
         sys.exit(1)
 
-    identify_and_process_input(args.export)
+    try:
+        identify_and_process_input(args.export, strict=args.strict)
+    except IDError as err:
+        parser.error(str(err))
     outputtime(start_time)
 
 

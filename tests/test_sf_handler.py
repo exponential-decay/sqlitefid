@@ -1,5 +1,11 @@
 # -*- coding: utf-8 -*-
 
+import sys
+from contextlib import closing
+
+import pytest
+
+from src.sqlitefid import sqlitefid
 from src.sqlitefid.libs.SFHandlerClass import IDResult, SFYAMLHandler
 
 SIEGFRIED_YAML = """---
@@ -3227,3 +3233,38 @@ def test_sf_19(tmp_path):
     assert files[0]["uri_scheme"] == "file"
     assert files[0]["identification"][0].id_ == "x-fmt/111"
     assert files[0]["identification"][0].class_ == "CLASSIFICATION"
+
+
+def test_extra_id_fields(tmp_path):
+    """New fields must not change known values or the number of matches."""
+    report = tmp_path / "sf.yaml"
+    data = SF_10.replace("    class", "    extra   : 'new'\n    class")
+    report.write_text(data + "    other   : 'value'\n", encoding="UTF-8")
+
+    with closing(
+        sqlitefid.identify_and_process_input(str(report), in_memory=True)
+    ) as db:
+        rows = db.execute("SELECT ID, CLASSIFICATION, METHOD FROM IDDATA").fetchall()
+        assert rows == [("x-fmt/111", "CLASSIFICATION", "Text")]
+
+
+def test_strict_id_fields(tmp_path, monkeypatch, capsys):
+    """Reject unknown fields before replacing an existing database."""
+    monkeypatch.chdir(tmp_path)
+    report = tmp_path / "sf.yaml"
+    report.write_text(SF_10 + "    permalink : 'url'\n", encoding="UTF-8")
+    with closing(sqlitefid.identify_and_process_input("sf.yaml", strict=True)) as db:
+        assert db.execute("SELECT CLASSIFICATION FROM IDDATA").fetchone() == (
+            "CLASSIFICATION",
+        )
+    database = tmp_path / "sf.db"
+    original = database.read_bytes()
+
+    report.write_text(SF_10 + "    extra   : 'new'\n", encoding="UTF-8")
+    monkeypatch.setattr(sys, "argv", ["sqlitefid", "--sf", "sf.yaml", "--strict"])
+    monkeypatch.setattr(sqlitefid, "args", None)
+    with pytest.raises(SystemExit) as error:
+        sqlitefid.main()
+    assert error.value.code == 2
+    assert "extra" in capsys.readouterr().err
+    assert database.read_bytes() == original
